@@ -1,5 +1,5 @@
-/* Motion control: gravity-relative tilt that calibrates itself to the way the
- * device is held, on either display of a foldable.
+/* Motion control: feeds the gravity sensor into a TiltFrame, with one
+ * profile for the cover display and one for the unfolded main display.
  * SPDX-License-Identifier: Apache-2.0 */
 package io.github.krakensaten.rotorterror
 
@@ -8,42 +8,44 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.view.Surface
-import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.hypot
-import kotlin.math.pow
-import kotlin.math.sign
+import android.os.SystemClock
 import kotlin.math.sqrt
 
-/**
- * The screen frame (up, right, normal) is derived from gravity at calibration
- * rather than from a fixed sensor-to-display mapping. A flip phone's cover
- * display faces the opposite way from the main display and the sensor may sit
- * in either half, so a fixed mapping would be wrong on one of them; "which way
- * is down on the glass right now" is always right.
- */
 class Tilt(context: Context) : SensorEventListener {
     private val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val gravity: Sensor? = manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
         ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val hinge: Sensor? = manager.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE)
     private val filtered = gravity?.type != Sensor.TYPE_GRAVITY
+    private val frame = TiltFrame()
 
     val available get() = gravity != null
     @Volatile var hingeAngle = 180f; private set
     @Volatile var hasHinge = false; private set
-    @Volatile var x = 0f; private set          // +1: right edge lowered
-    @Volatile var y = 0f; private set          // +1: top edge raised towards the player
-    @Volatile var rotation = Surface.ROTATION_0
-    @Volatile var rangeDegrees = 16f
-    @Volatile private var pending = true
+    @Volatile var rotation = 0
+    val x get() = frame.x
+    val y get() = frame.y
+
+    /** True while a settling calibration is still collecting samples. */
+    val settling get() = pendingAt != 0L && settle
 
     private var ux = 0f; private var uy = 0f; private var uz = 1f
-    private var upX = 0f; private var upY = 1f
-    private var normal = 1f
-    private var pitch0 = 0f; private var roll0 = 0f
     private var running = false
+    private var settle = false
+    private var pendingAt = 1L
+    private var sumX = 0f; private var sumY = 0f; private var sumZ = 0f; private var samples = 0
+
+    /**
+     * Cover: the M1 behaviour, unchanged. Main: per-axis ranges and a neutral
+     * averaged over a short window, so the thumb press that starts a flight
+     * does not become part of the neutral pose.
+     */
+    fun profile(cover: Boolean, sensitivity: Int) {
+        val range = TiltFrame.RANGES[sensitivity.coerceIn(0, 4)]
+        frame.rollRange = if (cover) range else range * TiltFrame.MAIN_ROLL
+        frame.pitchRange = if (cover) range else range * TiltFrame.MAIN_PITCH
+        settle = !cover
+    }
 
     fun start() {
         if (running) return
@@ -56,11 +58,15 @@ class Tilt(context: Context) : SensorEventListener {
         if (!running) return
         running = false
         manager.unregisterListener(this)
-        x = 0f; y = 0f
+        frame.centre()
     }
 
-    /** The current pose becomes neutral at the next sensor sample. */
-    fun calibrate() { pending = true; x = 0f; y = 0f }
+    /** The current pose becomes neutral: at once on the cover, after a short settle on the main display. */
+    fun calibrate() {
+        pendingAt = SystemClock.uptimeMillis()
+        sumX = 0f; sumY = 0f; sumZ = 0f; samples = 0
+        frame.centre()
+    }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
@@ -73,50 +79,29 @@ class Tilt(context: Context) : SensorEventListener {
         val length = sqrt(gx * gx + gy * gy + gz * gz)
         if (length < 1f) return
         gx /= length; gy /= length; gz /= length
-        if (filtered) {
+        if (filtered && pendingAt == 0L) {
             // Raw accelerometer fallback: light smoothing keeps hand tremor out.
             ux += (gx - ux) * .22f; uy += (gy - uy) * .22f; uz += (gz - uz) * .22f
         } else { ux = gx; uy = gy; uz = gz }
 
-        if (pending) {
-            pending = false
-            if (filtered) { ux = gx; uy = gy; uz = gz }
-            if (abs(uz) > .15f) normal = sign(uz)
-            if (hypot(ux, uy) > .26f) {
-                if (abs(ux) > abs(uy)) { upX = sign(ux); upY = 0f } else { upX = 0f; upY = sign(uy) }
-            } else when (rotation) {
-                // Held flat: gravity cannot tell which edge is the top, so trust the display.
-                Surface.ROTATION_90 -> { upX = 1f; upY = 0f }
-                Surface.ROTATION_270 -> { upX = -1f; upY = 0f }
-                Surface.ROTATION_180 -> { upX = 0f; upY = -1f }
-                else -> { upX = 0f; upY = 1f }
+        if (pendingAt != 0L) {
+            if (settle) {
+                val waited = SystemClock.uptimeMillis() - pendingAt
+                if (waited < SETTLE_DELAY) return
+                sumX += gx; sumY += gy; sumZ += gz; samples++
+                if (waited < SETTLE_DELAY + SETTLE_WINDOW) return
+                val n = sqrt(sumX * sumX + sumY * sumY + sumZ * sumZ)
+                if (n > 0f) { ux = sumX / n; uy = sumY / n; uz = sumZ / n }
             }
-            pitch0 = pitch(); roll0 = roll()
+            pendingAt = 0L
+            frame.calibrate(ux, uy, uz, rotation)
+            return
         }
-        val range = rangeDegrees * (Math.PI.toFloat() / 180f)
-        x = shape(-(roll() - roll0) / range)
-        y = shape(-(wrap(pitch() - pitch0)) / range)
+        frame.update(ux, uy, uz)
     }
 
-    // right = up × normal, with up in the display plane and normal along ±z.
-    private fun roll(): Float {
-        val right = ux * (upY * normal) + uy * (-upX * normal)
-        val along = ux * upX + uy * upY
-        return atan2(right, hypot(along, uz))
-    }
-
-    private fun pitch() = atan2(uz * normal, ux * upX + uy * upY)
-
-    private fun wrap(a: Float): Float {
-        var v = a
-        while (v > Math.PI) v -= (2 * Math.PI).toFloat()
-        while (v < -Math.PI) v += (2 * Math.PI).toFloat()
-        return v
-    }
-
-    /** Small dead zone, then a gentle curve: precise near centre, full authority at the edge. */
-    private fun shape(v: Float): Float {
-        val magnitude = ((abs(v) - .06f) / .94f).coerceIn(0f, 1f)
-        return sign(v) * magnitude.pow(1.25f)
+    companion object {
+        const val SETTLE_DELAY = 110L
+        const val SETTLE_WINDOW = 170L
     }
 }

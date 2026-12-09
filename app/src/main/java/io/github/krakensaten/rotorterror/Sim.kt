@@ -54,6 +54,14 @@ const val P_SMOKE = 2
 const val P_RING = 3
 const val P_GLINT = 4
 const val P_DEBRIS = 5
+const val P_FLASH = 6
+
+const val W_PATROL = 0
+const val W_SWARM = 1
+const val W_MINEFIELD = 2
+const val W_DARTS = 3
+const val W_ARMOR = 4
+const val W_GUNSHIP = 5
 
 const val STEP = 1f / 120f
 const val WAVE_SECONDS = 26f
@@ -129,6 +137,8 @@ class Game {
     var bossAlive = false; var bossHp = 0f
     var overTime = 0f
     var lockX = 0f; var lockY = 0f; var locked = false
+    var waveKills = 0; var waveHurt = false
+    var flawless = false; var waveBonus = 0
 
     private var rng = 0x524f544f
     private var serial = 0
@@ -141,6 +151,9 @@ class Game {
 
     val sector get() = (max(wave, 1) - 1) / 3 % 3
     val loop get() = (max(wave, 1) - 1) / 9
+    /** Every second pass through the sectors flies them at a different time of day. */
+    val variant get() = loop % 2
+    val kind get() = waveKind(wave)
     val reloadFraction get() = if (rockets >= rocketMax) 1f else reload / reloadSeconds()
     val waveFraction get() = min(1f, waveTime / WAVE_SECONDS)
 
@@ -171,6 +184,7 @@ class Game {
         hurt = 0f; safe = 0f; hit = 0f; banner = 0f; bossBanner = 0f
         shake = 0f; slowmo = 0f; flash = 0f; muzzle = 0f; overTime = 0f
         bossAlive = false; bossSpawned = false; locked = false
+        waveKills = 0; waveHurt = false; flawless = false; waveBonus = 0
         acc = 0f; gun = 0f; rocketCool = 0f; reload = 0f
     }
 
@@ -233,6 +247,9 @@ class Game {
         for (i in 0 until debris)
             particle(P_DEBRIS, ex, ey, rand(-150f, 110f), rand(-190f, 40f), i % 2, rand(.6f, 1.2f), rand(2f, 4.5f))
         particle(P_RING, ex, ey, 0f, 0f, 0, if (large) .55f else .32f, if (large) 120f else 52f)
+        particle(P_FLASH, ex, ey, 0f, 0f, 0, if (large) .34f else .2f, if (large) 150f else 70f)
+        particle(P_GLINT, ex, ey, 0f, 0f, 0, if (large) .3f else .18f, if (large) 22f else 11f)
+        if (large && !reducedMotion) particle(P_RING, ex, ey, 0f, 0f, 1, .8f, 190f)
         if (!reducedMotion) {
             shake = max(shake, if (large) .42f else .14f)
             shakeMag = max(shakeMag, if (large) 7f else 2.6f)
@@ -247,6 +264,7 @@ class Game {
         shield -= blocked
         val through = ceil(amount - blocked).toInt()
         hull -= through
+        if (through > 0) waveHurt = true
         hurt = 2.5f; safe = .3f; hit = .3f
         combo = 1; comboTime = 0f
         if (!reducedMotion) { shake = max(shake, .18f); shakeMag = max(shakeMag, if (through > 0) 5f else 3f) }
@@ -285,7 +303,7 @@ class Game {
                 particle(P_GLINT, s.x, s.y, 0f, -20f, 3, .4f, 3f)
             }
         }
-        kills++
+        kills++; waveKills++
         if (comboTime > 0f && combo < 8) combo++
         if (combo > bestCombo) bestCombo = combo
         comboTime = 2.8f
@@ -489,8 +507,10 @@ class Game {
 
         if (waveTime >= WAVE_SECONDS && !bossAlive) {
             phase = PH_HANGAR
-            val bonus = 60 + wave * 10
-            credits += bonus
+            // A wave flown without hull damage pays a little extra; it never costs anything.
+            flawless = !waveHurt
+            waveBonus = 60 + wave * 10 + if (flawless) 40 else 0
+            credits += waveBonus
             score += 500 * wave * (difficulty + 1)
             shield = min(shieldMax, shield + 25f)
             for (p in pickups) if (p.active) { p.active = false; if (p.kind == 0) credits += 8 }
@@ -505,11 +525,13 @@ class Game {
         val quiet = bossWave && bossSpawned
         if (spawn <= 0f && waveTime < WAVE_SECONDS - 3f) {
             val r = random() % 100
+            val theme = this.kind
+            val mix = MIXES[theme]
             var kind = when {
-                r < 40 -> DRONE
-                r < 62 -> INTERCEPTOR
-                r < 76 -> MINE
-                r < 88 -> TURRET
+                r < mix[0] -> DRONE
+                r < mix[1] -> INTERCEPTOR
+                r < mix[2] -> MINE
+                r < mix[3] -> TURRET
                 else -> DART
             }
             if (wave == 1 && (waveTime < 5f || kind == DART)) kind = DRONE
@@ -518,13 +540,13 @@ class Game {
             val air = h - GROUND - 75f
             val ey = if (kind == TURRET) h - GROUND - 20f else rand(64f, air)
             spawnEnemy(kind, w + 36f, ey)
-            if (kind == DRONE && waveTime > 4f && random() % 3 == 0) {
+            if (kind == DRONE && waveTime > 4f && random() % (if (theme == W_SWARM) 2 else 3) == 0) {
                 // Chevron flights reward a well placed rocket.
                 spawnEnemy(DRONE, w + 86f, (ey - 36f).coerceIn(60f, air))
                 spawnEnemy(DRONE, w + 86f, (ey + 36f).coerceIn(60f, air))
                 if (wave > 4) spawnEnemy(DRONE, w + 136f, ey)
             }
-            if (kind == MINE && wave > 2 && random() % 2 == 0)
+            if (kind == MINE && wave > 2 && (theme == W_MINEFIELD || random() % 2 == 0))
                 spawnEnemy(MINE, w + 96f, (ey + rand(-90f, 90f)).coerceIn(60f, air))
             val pace = max(.34f, 1.3f - difficulty * .27f - min(wave, 18) * .038f)
             spawn = if (quiet) pace * 2.2f else pace
@@ -670,7 +692,17 @@ class Game {
             p.x += p.vx * dt; p.y += p.vy * dt
             when (p.type) {
                 P_SMOKE -> { p.vx *= 1f - 1.2f * dt; p.vy -= 14f * dt }
-                P_DEBRIS -> { p.vy += 330f * dt; if (p.y > h - GROUND) { p.y = h - GROUND; p.vy *= -.35f; p.vx *= .5f } }
+                P_DEBRIS -> {
+                    p.vy += 330f * dt
+                    if (p.y > h - GROUND) {
+                        p.y = h - GROUND
+                        if (sector != 1 && p.vy > 60f) {
+                            // Wreckage that reaches the water is gone in a splash.
+                            p.life = 0f
+                            for (i in 0 until 3) particle(P_SPARK, p.x, p.y, rand(-45f, 45f), rand(-150f, -70f), 5, .3f, 1.5f)
+                        } else { p.vy *= -.35f; p.vx *= .5f }
+                    }
+                }
                 P_FIRE -> { p.vx *= 1f - 2.5f * dt; p.vy *= 1f - 2.5f * dt }
                 else -> { p.vx *= 1f - .9f * dt; p.vy += 40f * dt }
             }
@@ -731,13 +763,73 @@ class Game {
         if (wave < 999) wave++
         waveTime = 0f; spawn = .65f; pickupTimer = 1.5f
         bossSpawned = false; bossAlive = false
+        waveKills = 0; waveHurt = false
         banner = 2.4f; safe = 1.2f; acc = 0f
         rocketCool = 0f; rockets = rocketMax
         for (e in enemies) e.active = false
         for (p in pickups) p.active = false
     }
 
+    /**
+     * A checkpoint of the run between waves. Only state that matters in the
+     * hangar is kept; the next wave is generated afresh from the saved seed.
+     */
+    fun checkpoint(): String {
+        val fields = intArrayOf(SAVE_VERSION, difficulty, wave, score, credits, kills, hull,
+            level[0], level[1], level[2], bestCombo, rng, if (flawless) 1 else 0, waveBonus, waveKills)
+        return fields.joinToString(",") + "|" + checksum(fields)
+    }
+
+    /** Restores a checkpoint into the hangar. Returns false, changing nothing, if it is not a valid save. */
+    fun restore(save: String?): Boolean {
+        if (save == null) return false
+        val parts = save.split('|')
+        if (parts.size != 2) return false
+        val f = try { parts[0].split(',').map { it.toInt() }.toIntArray() } catch (e: NumberFormatException) { return false }
+        if (f.size != 15 || f[0] != SAVE_VERSION || parts[1] != checksum(f).toString()) return false
+        if (f[1] !in 0..2 || f[2] !in 1..999 || f[3] < 0 || f[4] < 0 || f[5] < 0 || f[6] !in 1..100) return false
+        if (f[7] !in 0..4 || f[8] !in 0..4 || f[9] !in 0..4 || f[10] !in 1..8) return false
+        reset(f[11])
+        difficulty = f[1]; wave = f[2]; score = f[3]; credits = f[4]; kills = f[5]; hull = f[6]
+        level[0] = f[7]; level[1] = f[8]; level[2] = f[9]; bestCombo = f[10]
+        flawless = f[12] == 1; waveBonus = f[13]; waveKills = f[14]
+        shieldMax = 100f + 30f * level[UP_SHIELD]; shield = shieldMax
+        rocketMax = 3 + level[UP_ROCKETS]; rockets = rocketMax
+        y = h * .5f
+        phase = PH_HANGAR
+        return true
+    }
+
+    private fun checksum(fields: IntArray): Int {
+        var sum = 0x52543032
+        for (v in fields) sum = sum * 31 + v
+        return sum
+    }
+
     companion object {
+        const val SAVE_VERSION = 2
+
+        /** Cumulative spawn thresholds per wave theme: drone, interceptor, mine, turret; the rest are darts. */
+        private val MIXES = arrayOf(
+            intArrayOf(40, 62, 76, 88), intArrayOf(62, 76, 84, 92), intArrayOf(26, 40, 80, 90),
+            intArrayOf(30, 46, 56, 66), intArrayOf(28, 52, 60, 92), intArrayOf(40, 62, 76, 88))
+        val WAVES = arrayOf("PATROL", "DRONE SWARM", "MINEFIELD", "DART RAID", "ARMOR COLUMN", "HEAVY GUNSHIP")
+        val WAVE_NOTES = arrayOf(
+            "A mixed patrol.",
+            "Drones in tight flights. One rocket can break a formation.",
+            "Mines drift in pairs. Do not ram them; shoot a path.",
+            "Darts lock a lane, then dash. Leave the lane when it lights.",
+            "Turrets line the ground and aim. Stay high or hit them first.",
+            "A heavy gunship arrives mid-wave. Fly through the gaps in its fire.")
+
+        /** The first two waves and every boss wave are fixed; the rest rotate through the themes. */
+        fun waveKind(wave: Int): Int {
+            if (wave % 3 == 0) return W_GUNSHIP
+            val n = wave - wave / 3
+            if (n < 3) return W_PATROL
+            return intArrayOf(W_SWARM, W_MINEFIELD, W_PATROL, W_DARTS, W_ARMOR, W_PATROL)[(n - 3) % 6]
+        }
+
         val SECTORS = arrayOf("EMBER COAST", "VIOLET RIDGE", "ION CITY")
         val LEVELS = arrayOf("PILOT", "ACE", "TERROR")
         val LEVEL_NOTES = arrayOf(
