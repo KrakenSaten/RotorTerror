@@ -52,7 +52,7 @@ class GameTest {
         val g = hangar()
         assertEquals(1, g.wave)
         assertTrue(g.flawless)
-        assertEquals(60 + 10 + 40, g.waveBonus)
+        assertEquals(54, g.waveBonus)
         assertTrue(g.credits >= g.waveBonus)
     }
 
@@ -65,7 +65,7 @@ class GameTest {
         var guard = 0
         while (g.phase == PH_FLIGHT && guard++ < 6000) { g.safe = 1f; g.advance(Input(), 1f / 60f) }
         assertFalse(g.flawless)
-        assertEquals(70, g.waveBonus)
+        assertEquals(36, g.waveBonus)
     }
 
     @Test fun theShieldAbsorbsBeforeTheHull() {
@@ -78,9 +78,9 @@ class GameTest {
 
     @Test fun upgradesCostSalvageAndApply() {
         val g = hangar()
-        g.credits = 90
+        g.credits = 120
         assertTrue(g.buy(UP_ROCKETS))
-        assertEquals(0, g.credits); assertEquals(4, g.rocketMax); assertEquals(170, g.price(UP_ROCKETS))
+        assertEquals(0, g.credits); assertEquals(4, g.rocketMax); assertEquals(210, g.price(UP_ROCKETS))
         assertFalse(g.buy(UP_CANNON))
         assertEquals(0, g.price(UP_REPAIR))
     }
@@ -103,7 +103,7 @@ class GameTest {
         assertEquals(PH_HANGAR, r.phase)
         assertEquals(g.wave, r.wave); assertEquals(g.score, r.score); assertEquals(g.credits, r.credits)
         assertEquals(g.kills, r.kills); assertEquals(g.hull, r.hull); assertEquals(g.difficulty, r.difficulty)
-        assertEquals(1, r.level[UP_SHIELD]); assertEquals(1, r.level[UP_CANNON]); assertEquals(130f, r.shieldMax, 0f)
+        assertEquals(1, r.level[UP_SHIELD]); assertEquals(1, r.level[UP_CANNON]); assertEquals(125f, r.shieldMax, 0f)
         assertEquals(save, r.checkpoint())
         r.nextWave()
         assertEquals(PH_FLIGHT, r.phase); assertEquals(2, r.wave)

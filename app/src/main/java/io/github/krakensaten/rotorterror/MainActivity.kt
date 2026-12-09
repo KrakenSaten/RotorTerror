@@ -54,6 +54,15 @@ class MainActivity : Activity() {
         else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
+    /**
+     * EXIT GAME. The view is halted first (sensors, audio thread, haptics, frame loop), then the
+     * activity and its task are finished the ordinary way; the process is left to the system.
+     */
+    fun exit() {
+        view.halt()
+        finishAndRemoveTask()
+    }
+
     override fun onResume() {
         super.onResume()
         immerse()
