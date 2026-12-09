@@ -1,0 +1,14 @@
+RotorTerror for Android
+Copyright (c) 2026 RotorTerror authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+RotorTerror for Android is based on RotorTerror for Doors
+(https://github.com/KrakenSaten/k230, apps/rotorterror),
+Copyright (c) 2026 PocketOS authors, licensed under the Apache License,
+Version 2.0.
+
+The Doors brand assets (mark, wordmark lockups and boot splash) are not
+licensed under the Apache License 2.0 and are not part of this project. This
+licence grants no permission to use the names "Doors" or "PocketOS" except as
+section 6 of the Apache License allows.
