@@ -38,7 +38,36 @@ Not covered by this playtest, and therefore not accepted: touch controls,
 tabletop (half-folded) mode, keyboard and gamepad input, the Ace and Terror
 difficulties, and anything beyond wave 11.
 
-## M2 Evolution (v0.2.0)
+## M2 Evolution (v0.2.0) — Samsung Galaxy Z Flip8
 
-Not yet tested on a physical device. See the README for what automated tests
-and the emulator cover.
+Playtested by the project owner at commit `cb65dbc`. The pull request was
+approved and merged on that basis.
+
+Reported:
+
+- The game is enjoyable and the overall implementation is good.
+
+Extended play revealed significant balance problems:
+
+- The game becomes too easy, even on the highest difficulty.
+- The player accumulates excessive purchasing resources.
+- Most hangar upgrades can be purchased too early.
+- Rocket ammunition is too plentiful.
+- Later waves should become longer and progressively more challenging.
+- The main menu lacks an Exit Game option.
+
+No per-area ratings were given for M2, and the owner did not report on
+individual M2 features. This record therefore does **not** establish that
+each of them was checked on the device: the main-display tilt profile,
+CONTINUE after a real restart, the new sector looks, frame rate and battery
+use, touch controls, tabletop mode and haptics remain unconfirmed unless a
+later record says otherwise.
+
+The balance problems above are the brief for M3; see
+[BALANCE.md](BALANCE.md).
+
+## M3 Endurance (v0.3.0)
+
+Not yet tested on a physical device. The new balance has only been measured
+with a scripted pilot in the simulation and looked at on an emulator. See the
+README for what each level of validation covers.
