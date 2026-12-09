@@ -16,6 +16,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sin
 
 private const val INK = 0xff091725.toInt()
@@ -46,6 +47,16 @@ class Art {
     val white = glowPaint(0xfff4d8)
     val red = glowPaint(0xff4a3c)
 
+    /** Sector glow colour: the low sun and the water light the underside of every hull. */
+    var rim = 0xf69c7d
+    /** Night sectors switch the Kestrel's nose lamp on. */
+    var lamp = false
+    private val lampCone = Path().apply { moveTo(30f, 2f); lineTo(185f, -30f); lineTo(185f, 44f); close() }
+    private val lampPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(30f, 0f, 185f, 0f, 0x30fff2d0, 0x00fff2d0, Shader.TileMode.CLAMP)
+        blendMode = BlendMode.PLUS
+    }
+
     private fun gradient(y0: Float, y1: Float, top: Int, bottom: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(0f, y0, 0f, y1, top, bottom, Shader.TileMode.CLAMP)
     }
@@ -75,6 +86,8 @@ class Art {
     private val engine = path(-22f, -12f, -13f, -18.5f, 0f, -17.5f, 4f, -12.5f)
     private val wing = path(-14f, 3f, 8f, 3f, 15f, 9f, -18f, 8f)
     private val pod = Path().apply { addRoundRect(-9f, 9f, 11f, 15f, 3f, 3f, Path.Direction.CW) }
+    private val sheen = Path().apply { moveTo(-21f, -9.6f); quadTo(-13f, -13.4f, 4f, -12.4f); quadTo(15f, -10.6f, 21f, -6.4f) }
+    private val keel = Path().apply { moveTo(-23f, 7.6f); quadTo(-20f, 10.4f, -16f, 10.6f); lineTo(16.6f, 11.6f); lineTo(27f, 6.6f) }
     private val silhouette = Path().apply { addPath(hull); addPath(tail); addPath(fin); addPath(engine) }
 
     private val bodyPaint = arrayOf(
@@ -91,6 +104,7 @@ class Art {
         c.translate(x, y)
         c.scale(if (hostile) -scale else scale, scale)
         c.rotate(angle * 57.2958f)
+        if (lamp && !hostile) c.drawPath(lampCone, lampPaint)
         stroke.color = INK; stroke.strokeWidth = 3.2f
         c.drawPath(silhouette, stroke)
         // Skids and struts sit behind the fuselage.
@@ -104,11 +118,18 @@ class Art {
         line(c, -49f, -8.6f, -21f, -6.4f, lightColor[k], .9f)
         fill.color = mainColor[k]; c.drawPath(fin, fill)
         line(c, -53f, -20.4f, -44.5f, -18.6f, lightColor[k], 1f)
+        line(c, -48f, -6.4f, -37f, -5.6f, INK, 3f)
+        line(c, -48f, -6.4f, -37f, -5.6f, mainColor[k], 1.6f)
         fill.color = 0xff274759.toInt(); c.drawPath(engine, fill)
         line(c, -20f, -12.6f, -12.6f, -17.6f, tint(lightColor[k], .7f), .9f)
         c.drawPath(hull, bodyPaint[k])
+        stroke.color = 0x60ffffff; stroke.strokeWidth = 1.2f; c.drawPath(sheen, stroke)
+        stroke.color = tint(rim, .7f); stroke.strokeWidth = 1f; c.drawPath(keel, stroke)
         fill.color = tint(darkColor[k], .85f); c.drawPath(armor, fill)
         c.drawPath(glass, glassPaint); c.drawPath(glassAft, glassPaint)
+        // The pilot: a helmet and shoulders behind the glazing.
+        fill.color = 0xff0a1524.toInt(); c.drawCircle(13.5f, -5.4f, 2.7f, fill); c.drawRect(10.6f, -3.2f, 16.6f, .4f, fill)
+        line(c, 12.6f, -7.2f, 14.6f, -7.4f, 0x99bfe9ff.toInt(), .8f)
         line(c, 3.5f, -10.4f, 12f, -9.4f, 0xffd6fff2.toInt(), 1.1f)
         line(c, 13.5f, -8.8f, 22f, -3.6f, 0x996fd6e0.toInt(), .9f)
         line(c, 2.6f, -11f, 4.6f, -.4f, INK, 1.1f)
@@ -133,10 +154,19 @@ class Art {
         line(c, -10f, -15f, -10f, -24f, 0xffbbe8dc.toInt(), 1.6f)
         fill.color = 0xff263d53.toInt(); c.drawRect(-13f, -25.2f, -7f, -23.4f, fill)
         val phase = time * 46f
-        fill.color = tint(lightColor[k], .10f); c.drawOval(-58f, -26.6f, 38f, -22.2f, fill)
-        val a = abs(cos(phase)) * 48f; val b = abs(sin(phase)) * 48f
-        line(c, -10f - a, -24.4f, -10f + a, -24.4f, 0xd0d1f3dc.toInt(), 1.5f)
-        line(c, -10f - b, -24.4f, -10f + b, -24.4f, 0x70d1f3dc, 1.1f)
+        fill.color = tint(lightColor[k], .06f); c.drawOval(-61f, -27.6f, 41f, -21.2f, fill)
+        fill.color = tint(lightColor[k], .13f); c.drawOval(-55f, -26.2f, 35f, -22.6f, fill)
+        for (blade in 0 until 2) {
+            // Each blade is a blurred sweep with a hard edge and a bright tip.
+            val sweep = cos(phase + blade * 1.5708f)
+            val reach = abs(sweep) * 49f
+            val alpha = .3f + .6f * abs(sweep)
+            fill.color = tint(0xd1f3dc, alpha * .32f); c.drawOval(-10f - reach, -25.8f, -10f + reach, -23f, fill)
+            line(c, -10f - reach, -24.4f, -10f + reach, -24.4f, tint(0xe6fff2, alpha * .8f), 1.1f)
+            glow(c, white, -10f + reach * sign(sweep), -24.4f, 3.4f, alpha * .65f)
+        }
+        fill.color = 0xff1b3045.toInt(); c.drawOval(-13.6f, -26.2f, -6.4f, -22.8f, fill)
+        line(c, -12.4f, -25.5f, -7.6f, -25.5f, tint(lightColor[k], .9f), .8f)
         fill.color = tint(lightColor[k], .16f); c.drawCircle(-51.5f, -7f, 8.6f, fill)
         val tx = cos(time * 60f) * 8.4f; val ty = sin(time * 60f) * 8.4f
         line(c, -51.5f - tx, -7f - ty, -51.5f + tx, -7f + ty, tint(lightColor[k], .8f), 1f)
@@ -404,12 +434,13 @@ class Art {
         c.restore()
     }
 
-    private val sparkColors = intArrayOf(0xfff4c8, 0xffa568, 0xffdc92, 0x8cf5df, 0xf58baf)
+    private val sparkColors = intArrayOf(0xfff4c8, 0xffa568, 0xffdc92, 0x8cf5df, 0xf58baf, 0xd8ecff)
 
     fun particle(c: Canvas, p: Particle) {
         val f = (p.life / p.maxLife).coerceIn(0f, 1f)
         when (p.type) {
-            P_SPARK -> beam(c, p.x - p.vx * .035f, p.y - p.vy * .035f, p.x, p.y, tint(sparkColors[p.color % 5], f), p.size)
+            P_SPARK -> beam(c, p.x - p.vx * .035f, p.y - p.vy * .035f, p.x, p.y, tint(sparkColors[p.color % 6], f), p.size)
+            P_FLASH -> glow(c, if (f > .5f) white else warm, p.x, p.y, p.size * (.45f + .55f * (1f - f)), f * .6f)
             P_FIRE -> {
                 val r = p.size * (1f + (1f - f) * 1.5f)
                 if (f < .55f) { fill.color = tint(0x3a2638, f * 1.1f); c.drawCircle(p.x, p.y, r * .8f, fill) }
@@ -417,15 +448,19 @@ class Art {
             }
             P_SMOKE -> {
                 fill.color = tint(if (p.color == 1) 0xa0a6b8 else 0x2b2a3d, f * (if (p.color == 1) .28f else .5f))
-                c.drawCircle(p.x, p.y, p.size * (1f + (1f - f) * 1.7f), fill)
+                val r = p.size * (1f + (1f - f) * 1.7f)
+                c.drawCircle(p.x, p.y, r, fill)
+                // A lit shoulder gives the smoke volume.
+                fill.color = tint(rim, f * .10f); c.drawCircle(p.x - r * .28f, p.y - r * .3f, r * .6f, fill)
             }
             P_RING -> {
-                light.color = tint(0xffe2b0, f * .8f); light.strokeWidth = 1f + 5f * f
+                if (p.color == 1) { light.color = tint(0xffb080, f * .3f); light.strokeWidth = 1f + 2f * f }
+                else { light.color = tint(0xffe2b0, f * .5f); light.strokeWidth = 1f + 3.2f * f }
                 c.drawCircle(p.x, p.y, p.size * (1f - f * f) + 4f, light)
             }
             P_GLINT -> {
                 val r = p.size * (.6f + 2f * f)
-                val color = tint(sparkColors[p.color % 5], f)
+                val color = tint(sparkColors[p.color % 6], f)
                 beam(c, p.x - r, p.y, p.x + r, p.y, color, 1.2f)
                 beam(c, p.x, p.y - r, p.x, p.y + r, color, 1.2f)
             }
@@ -484,6 +519,18 @@ class Art {
         }
     }
 
+    /** A contact shadow on the ground line: it tightens and darkens as the craft descends. */
+    fun shadow(c: Canvas, x: Float, y: Float, h: Float, radius: Float, water: Boolean) {
+        val ground = h - GROUND + 2.4f
+        val k = (1f - (ground - y).coerceAtLeast(0f) / 420f).coerceIn(.15f, 1f)
+        val half = radius * (1.1f + (1f - k) * .8f)
+        fill.color = tint(0x02060c, .40f * k)
+        c.drawOval(x - half, ground - 2.2f, x + half, ground + 2.2f, fill)
+        if (water) { fill.color = tint(rim, .12f * k); c.drawOval(x - half * .6f, ground + 2.8f, x + half * .6f, ground + 4.4f, fill) }
+    }
+
+    private val rock = Path()
+
     // Near-field ground: fast parallax gives a tangible sense of speed.
     private val groundPaint = Paint()
     private var groundKey = -1f
@@ -504,7 +551,15 @@ class Art {
         while (x < w + 90f) {
             fill.color = 0xff31444e.toInt(); c.drawRect(x, top + 6.4f, x + 2.4f, h, fill)
             fill.color = 0xff182d39.toInt(); c.drawRoundRect(x + 12f, top + 10f, x + 38f, top + 14f, 1f, 1f, fill)
-            if (sector % 3 == 2) {
+            if (sector % 3 == 1) {
+                // Violet Ridge has no seawall: broken rock lines the canyon rim.
+                rock.rewind()
+                rock.moveTo(x + 40f, top + 1f); rock.lineTo(x + 46f, top - 7f); rock.lineTo(x + 52f, top - 2.4f)
+                rock.lineTo(x + 59f, top - 5f); rock.lineTo(x + 66f, top + 1f); rock.close()
+                fill.color = 0xff241d30.toInt(); c.drawPath(rock, fill)
+                line(c, x + 40.6f, top, x + 46f, top - 7f, tint(rim, .6f), .9f)
+                line(c, x + 52f, top - 2.4f, x + 59f, top - 5f, tint(rim, .45f), .9f)
+            } else if (sector % 3 == 2) {
                 fill.color = 0xff7af0e6.toInt(); c.drawRect(x + 46f, top - 1.4f, x + 60f, top + .6f, fill)
                 glow(c, cyan, x + 53f, top, 13f, .55f)
             } else {

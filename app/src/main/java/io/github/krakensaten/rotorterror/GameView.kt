@@ -41,6 +41,8 @@ private const val B_HAPTIC = 21
 private const val B_INVERT = 22
 private const val B_RANGE = 23
 private const val B_MOTION = 24
+private const val B_CONTINUE = 25
+private const val B_CENTRE = 26
 
 private const val OV_NONE = 0
 private const val OV_HOWTO = 1
@@ -74,12 +76,28 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
     private var sound = prefs.getBoolean("sound", true)
     private var haptic = prefs.getBoolean("haptic", true)
     private var invert = prefs.getBoolean("invert", false)
-    private var range = prefs.getInt("range", 2)
+    private var range = prefs.getInt("range", 2)                       // cover display; the M1 setting
+    private var rangeMain = prefs.getInt("rangeMain", prefs.getInt("range", 2))
+    private var cover = false
     private var reduced = prefs.getBoolean("reduced", false)
     private var difficulty = prefs.getInt("difficulty", 0)
     private val best = IntArray(3) { prefs.getInt("best$it", 0) }
     private val bestWave = IntArray(3) { prefs.getInt("wave$it", 0) }
     private var newBest = false
+    private var recordCalled = false
+
+    // The saved checkpoint, if any, and what the title needs to describe it.
+    private var saved: String? = null
+    private var savedWave = 0; private var savedLevel = 0
+    private var checkpointed = false
+    private var confirmNew = 0f
+
+    // Presentation timers.
+    private var fade = 0f; private var fadeRate = 2.6f
+    private var lastPhase = Session.game.phase
+    private var lastPlace = -1
+    private var entering = false
+    private val bought = FloatArray(4)
     private var recorded = Session.game.phase == PH_OVER
     private var turn = -1
 
@@ -134,15 +152,36 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         synth.enabled = sound
         haptics.enabled = haptic
         applyRange()
+        adopt(prefs.getString("run", null))
+        checkpointed = game.phase == PH_HANGAR
+    }
+
+    /** Accepts a stored checkpoint only if it parses; a damaged or foreign save is dropped quietly. */
+    private fun adopt(save: String?) {
+        val probe = Game()
+        if (probe.restore(save)) { saved = save; savedWave = probe.wave; savedLevel = probe.difficulty }
+        else { saved = null; if (save != null) prefs.edit().remove("run").apply() }
+    }
+
+    private fun store() {
+        val save = game.checkpoint()
+        saved = save; savedWave = game.wave; savedLevel = game.difficulty
+        prefs.edit().putString("run", save).apply()
+    }
+
+    private fun discard() {
+        if (saved == null) return
+        saved = null
+        prefs.edit().remove("run").apply()
     }
 
     private fun save() {
         prefs.edit().putBoolean("tilt", useTilt).putBoolean("sound", sound).putBoolean("haptic", haptic)
-            .putBoolean("invert", invert).putInt("range", range).putBoolean("reduced", reduced)
+            .putBoolean("invert", invert).putInt("range", range).putInt("rangeMain", rangeMain).putBoolean("reduced", reduced)
             .putInt("difficulty", difficulty).apply()
     }
 
-    private fun applyRange() { tilt.rangeDegrees = floatArrayOf(26f, 21f, 16f, 12.5f, 9.5f)[range.coerceIn(0, 4)] }
+    private fun applyRange() = tilt.profile(cover, if (cover) range else rangeMain)
 
     fun resume() {
         if (running) return
@@ -175,7 +214,7 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
             game.phase == PH_FLIGHT && !game.paused -> pause()
             game.phase == PH_FLIGHT -> unpause()
             game.phase == PH_TITLE -> return false
-            else -> toTitle()
+            else -> toTitle(false)
         }
         return true
     }
@@ -185,12 +224,24 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
     private fun startRun() {
         game.reducedMotion = reduced
         game.start(difficulty, (System.nanoTime() and 0x7fffffff).toInt() or 1)
-        recorded = false; newBest = false; overlay = OV_NONE
+        recorded = false; newBest = false; recordCalled = false; overlay = OV_NONE
+        discard()
         tilt.calibrate()
         release()
     }
 
-    private fun toTitle() { game.reset(0); overlay = OV_NONE; release() }
+    private fun continueRun() {
+        if (!game.restore(saved)) { discard(); toast = "THE SAVED RUN COULD NOT BE LOADED"; toastTime = 2.4f; return }
+        recorded = false; newBest = false; recordCalled = false; overlay = OV_NONE
+        checkpointed = true
+        release()
+    }
+
+    /** Leaving from the hangar keeps the checkpoint; ending a run in flight gives it up. */
+    private fun toTitle(abandon: Boolean) {
+        if (abandon) discard()
+        game.reset(0); overlay = OV_NONE; release()
+    }
 
     override fun on(event: Int, pan: Float) {
         synth.play(event, pan)
@@ -231,6 +282,10 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
             centered(canvas, toast, (sl + sr) / 2f, sb - 30f, 11f, tint(PAPER, min(1f, toastTime * 2f)), label, .12f)
         }
         canvas.restore()
+        if (fade > 0f) {
+            fill.shader = null; fill.color = tint(0x03070e, fade * fade)
+            canvas.drawRect(0f, 0f, width.toFloat(), playH, fill)
+        }
         if (tabletop) deck(canvas)
         if (running) postInvalidateOnAnimation()
     }
@@ -250,6 +305,14 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         sl = insetL / u + 12f; st = insetT / u + 9f
         sr = uw - insetR / u - 12f
         sb = uh - (if (tabletop) 0f else insetB / u) - 9f
+        // The cover display keeps the M1 tilt mapping; the main display has its own profile.
+        val nowCover = (display?.displayId ?: 0) != 0 || (tilt.hasHinge && tilt.hingeAngle < 45f)
+        if (nowCover != cover) {
+            cover = nowCover
+            applyRange()
+            pause()
+            tilt.calibrate()
+        }
         val turned = display?.rotation ?: 0
         if (turned != turn) {
             // A 180° flip raises no configuration change, but it reverses the tilt frame.
@@ -270,6 +333,26 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         input.rocket = rocketId >= 0 || keyRocket
         game.advance(input, dt)
 
+        if (game.phase != lastPhase) {
+            // Every change of scene arrives through a short fade; a new sector takes a longer one.
+            val place = game.sector * 2 + game.variant
+            entering = game.phase == PH_FLIGHT && place != lastPlace
+            if (game.phase == PH_FLIGHT) lastPlace = place
+            fade = 1f; fadeRate = if (entering) 1.1f else 2.8f
+            lastPhase = game.phase
+        }
+        if (fade > 0f) fade -= dt * fadeRate
+        if (confirmNew > 0f) confirmNew -= dt
+        for (i in 0 until 4) if (bought[i] > 0f) bought[i] -= dt * 2.2f
+        if (game.phase == PH_FLIGHT) checkpointed = false
+        if (game.phase == PH_HANGAR && !checkpointed) { checkpointed = true; store() }
+        val record = best[game.difficulty]
+        if (flying && !recordCalled && record > 0 && game.score > record) {
+            recordCalled = true
+            toast = "NEW RECORD"; toastTime = 2.2f
+            on(EV_POWER, 0f)
+        }
+
         if (game.phase == PH_OVER && !recorded) {
             recorded = true
             val d = game.difficulty
@@ -277,6 +360,7 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
             if (newBest) best[d] = game.score
             if (game.wave > bestWave[d]) bestWave[d] = game.wave
             prefs.edit().putInt("best$d", best[d]).putInt("wave$d", bestWave[d]).apply()
+            discard()
             release()
         }
         synth.sector = game.sector
@@ -298,11 +382,17 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         c.save()
         c.clipRect(0f, 0f, width.toFloat(), playH)
         c.scale(scale, scale)
-        backdrop.draw(c, g.w, g.h, time, g.distance, if (g.phase == PH_TITLE) 0 else g.sector, g.flash, g.phase == PH_TITLE)
+        val sector = if (g.phase == PH_TITLE) 0 else g.sector
+        val variant = if (g.phase == PH_TITLE) 0 else g.variant
+        art.rim = backdrop.glow(sector, variant)
+        art.lamp = sector == 2 || variant == 1 && sector == 0
+        backdrop.draw(c, g.w, g.h, time, g.distance, sector, variant, g.flash, g.phase == PH_TITLE)
         if (g.shake > 0f && g.phase != PH_TITLE)
             c.translate(sin(time * 97f) * g.shakeMag * min(1f, g.shake * 5f), sin(time * 131f + 2f) * g.shakeMag * .7f * min(1f, g.shake * 5f))
-        art.ground(c, g.w, g.h, g.distance, if (g.phase == PH_TITLE) 0 else g.sector)
+        art.ground(c, g.w, g.h, g.distance, sector)
         if (g.phase != PH_TITLE) {
+            for (e in g.enemies) if (e.active && e.kind != TURRET) art.shadow(c, e.x, e.y, g.h, e.radius, sector != 1)
+            if (g.phase == PH_FLIGHT) art.shadow(c, g.x, g.y, g.h, 34f, sector != 1)
             for (p in g.particles) if (p.life > 0f && p.type == P_SMOKE) art.particle(c, p)
             for (p in g.pickups) if (p.active) art.pickup(c, p, time)
             for (e in g.enemies) if (e.active) art.enemy(c, e, g, time)
@@ -482,8 +572,11 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
             if (g.banner > 0f) {
                 val a = min(1f, min(g.banner * 2f, (2.4f - g.banner) * 4f)).coerceAtLeast(0f)
                 val y = st + (sb - st) * .34f
+                if (entering) centered(c, "ENTERING", cx, y - 34f, 9.5f, tint(MUTED, a), label, .5f)
                 centered(c, "WAVE ${g.wave}", cx, y, 34f, tint(PAPER, a), logo, .04f)
-                centered(c, Game.SECTORS[g.sector], cx, y + 17f, 12f, tint(CYAN, a), label, .34f)
+                centered(c, place(g.sector, g.variant), cx, y + 17f, 12f, tint(CYAN, a), label, .34f)
+                if (g.kind != W_PATROL && g.kind != W_GUNSHIP)
+                    centered(c, Game.WAVES[g.kind], cx, y + 33f, 10.5f, tint(GOLD, a), label, .3f)
                 if (g.wave == 1) centered(c, if (useTilt && tilt.available && !tabletop) "TILT TO FLY  ·  TAP FOR ROCKETS" else "LEFT THUMB FLIES  ·  RIGHT THUMB FIRES ROCKETS",
                     cx, y + 36f, 9.5f, tint(PAPER, a * .9f), label, .16f)
             }
@@ -497,10 +590,11 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
             if (useTilt && tilt.available && !tabletop && stickId < 0) {
                 // Tilt meter: shows where neutral is and how much authority is left.
                 val ty = sb - 15f
+                register(B_CENTRE, cx - 24f, ty - 22f, cx + 24f, sb + 9f)
                 stroke.color = 0x6686e3cc; stroke.strokeWidth = 1f
                 c.drawCircle(cx, ty, 11f, stroke)
                 c.drawLine(cx - 3f, ty, cx + 3f, ty, stroke); c.drawLine(cx, ty - 3f, cx, ty + 3f, stroke)
-                fill.color = CYAN; c.drawCircle(cx + tilt.x * 9f, ty + (if (invert) -tilt.y else tilt.y) * 9f, 3f, fill)
+                fill.color = if (pressed == B_CENTRE || tilt.settling) PAPER else CYAN; c.drawCircle(cx + tilt.x * 9f, ty + (if (invert) -tilt.y else tilt.y) * 9f, 3f, fill)
             }
             if (stickId >= 0 && !tabletop) {
                 val ox = stickOX / u; val oy = (stickOY - originY) / u
@@ -566,14 +660,23 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         val chip = (w - 12f) / 3f
         for (i in 0 until 3)
             button(c, B_DIFF + i, x + i * (chip + 6f), y, x + i * (chip + 6f) + chip, y + 28f, Game.LEVELS[i], if (difficulty == i) 2 else 1, 12f)
-        left(c, Game.LEVEL_NOTES[difficulty], x + 2f, y + 42f, 10.5f, MUTED, body, .01f)
-        button(c, B_FLY, x, y + 50f, x + w, y + 92f, "TAKE OFF", 0, 17f)
+        var row = y + 100f
+        if (saved != null) {
+            // A checkpoint exists: continuing is the main action, a new game the deliberate one.
+            button(c, B_CONTINUE, x, y + 35f, x + w, y + 73f, "CONTINUE  ·  WAVE ${savedWave + 1}  ·  ${Game.LEVELS[savedLevel]}", 0, 14f)
+            button(c, B_FLY, x, y + 79f, x + w, y + 103f, if (confirmNew > 0f) "TAP AGAIN TO DISCARD THE SAVED RUN" else "NEW GAME  ·  ${Game.LEVELS[difficulty]}",
+                if (confirmNew > 0f) 3 else 1, if (confirmNew > 0f) 10f else 11.5f)
+            row = y + 109f
+        } else {
+            left(c, Game.LEVEL_NOTES[difficulty], x + 2f, y + 42f, 10.5f, MUTED, body, .01f)
+            button(c, B_FLY, x, y + 50f, x + w, y + 92f, "TAKE OFF", 0, 17f)
+        }
         val halfW = (w - 6f) / 2f
-        button(c, B_HOWTO, x, y + 100f, x + halfW, y + 126f, "HOW TO FLY", 1, 11.5f)
-        button(c, B_SETTINGS, x + halfW + 6f, y + 100f, x + w, y + 126f, "SETTINGS", 1, 11.5f)
+        button(c, B_HOWTO, x, row, x + halfW, row + 26f, "HOW TO FLY", 1, 11.5f)
+        button(c, B_SETTINGS, x + halfW + 6f, row, x + w, row + 26f, "SETTINGS", 1, 11.5f)
         if (best[difficulty] > 0)
-            left(c, "BEST ${String.format("%07d", best[difficulty])}  ·  WAVE ${bestWave[difficulty]}", x + 2f, y + 142f, 10f, GOLD, label, .14f)
-        else left(c, if (useTilt && tilt.available) "MOTION CONTROL READY" else "TOUCH CONTROL", x + 2f, y + 142f, 10f, MUTED, label, .14f)
+            left(c, "BEST ${String.format("%07d", best[difficulty])}  ·  WAVE ${bestWave[difficulty]}", x + 2f, row + 42f, 10f, GOLD, label, .14f)
+        else left(c, if (useTilt && tilt.available) "MOTION CONTROL READY" else "TOUCH CONTROL", x + 2f, row + 42f, 10f, MUTED, label, .14f)
     }
 
     // ----------------------------------------------------------------- hangar
@@ -592,16 +695,17 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         val wide = sr - sl >= 500f
         val w = min(if (wide) 620f else 340f, sr - sl)
         val x = cx - w / 2f
-        val blockH = if (wide) 236f else 318f
+        val blockH = if (wide) 254f else 322f
         val y = max(st, (st + sb) / 2f - blockH / 2f)
         left(c, "REARM. REBUILD.", x, y + 22f, 24f, PAPER, logo, .02f)
-        left(c, "WAVE ${g.wave} CLEARED  ·  HULL ${g.hull}%", x + 1f, y + 37f, 9.5f, CYAN, label, .2f)
+        left(c, "WAVE ${g.wave} CLEARED  ·  ${g.waveKills} DOWN  ·  HULL ${g.hull}%", x + 1f, y + 37f, 9.5f, CYAN, label, .14f)
         right(c, g.credits.toString(), x + w, y + 22f, 22f, GOLD, label, .06f)
-        right(c, "SALVAGE", x + w, y + 37f, 9f, MUTED, label, .2f)
+        right(c, if (g.flawless) "FLAWLESS  +${g.waveBonus}" else "WAVE BONUS  +${g.waveBonus}", x + w, y + 37f, 9f,
+            if (g.flawless) GOLD else MUTED, label, .14f)
         val top = y + 48f
         val columns = if (wide) 4 else 2
         val cw = (w - (columns - 1) * 8f) / columns
-        val ch = if (wide) 124f else 100f
+        val ch = if (wide) 124f else 88f
         for (i in 0 until 4) {
             val l = x + (i % columns) * (cw + 8f)
             val t = top + (i / columns) * (ch + 8f)
@@ -609,36 +713,64 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         }
         val by = top + (if (wide) ch else ch * 2f + 8f) + 10f
         val next = g.wave + 1
-        button(c, B_LAUNCH, x, by, x + w, by + 40f, "LAUNCH WAVE $next  ·  ${Game.SECTORS[(next - 1) / 3 % 3]}", 0, 15f)
-        centered(c, if (next % 3 == 0) "WARNING: A HEAVY GUNSHIP PATROLS THE NEXT WAVE." else "UPGRADES LAST FOR THIS RUN. NEXT GUNSHIP: WAVE ${(next + 2) / 3 * 3}.",
-            cx, by + 54f, 8.5f, if (next % 3 == 0) CORAL else MUTED, label, .16f)
+        val where = place((next - 1) / 3 % 3, (next - 1) / 9 % 2)
+        button(c, B_LAUNCH, x, by, x + w, by + 38f, "LAUNCH WAVE $next  ·  $where", 0, if (wide || where.length < 14) 15f else 11.5f)
+        // The forecast: every wave is announced before it is flown.
+        val kind = Game.waveKind(next)
+        val danger = kind == W_GUNSHIP
+        val blink = !danger || (time * 2.4f).toInt() % 2 == 0
+        left(c, if (danger) "WARNING  ·  ${Game.WAVES[kind]}" else "NEXT  ·  ${Game.WAVES[kind]}", x + 1f, by + 53f, 9.5f,
+            if (danger) tint(CORAL, if (blink) 1f else .55f) else GOLD, label, .2f)
+        paragraph(c, Game.WAVE_NOTES[kind], x + 1f, by + 66f, w - 2f, 9.5f, MUTED)
+    }
+
+    private fun rate(level: Int) = String.format("%.1f", 1f / (.115f - level * .014f))
+
+    /** What the next level changes, in numbers. */
+    private fun stat(item: Int): String {
+        val g = game
+        if (item == UP_REPAIR) return if (g.hull >= 100) "Hull 100%" else "Hull ${g.hull}% → 100%"
+        val n = g.level[item]
+        val top = n >= 4
+        return when (item) {
+            UP_SHIELD -> if (top) "Capacity ${100 + 30 * n}" else "Capacity ${100 + 30 * n} → ${130 + 30 * n}"
+            UP_CANNON -> if (top) "Damage ${9 + 3 * n}  ·  ${rate(n)}/s" else "Damage ${9 + 3 * n} → ${12 + 3 * n}  ·  ${rate(n)} → ${rate(n + 1)}/s"
+            else -> if (top) "Tubes ${3 + n}  ·  warhead ${85 + 25 * n}" else "Tubes ${3 + n} → ${4 + n}  ·  warhead ${85 + 25 * n} → ${110 + 25 * n}"
+        }
     }
 
     private fun card(c: Canvas, item: Int, l: Float, t: Float, r: Float, b: Float, tall: Boolean) {
         val g = game
         val price = g.price(item)
         val affordable = price in 1..g.credits
+        val flash = bought[item].coerceIn(0f, 1f)
+        val accent = intArrayOf(CYAN, GOLD, 0xfff58baf.toInt(), CORAL)[item]
         if (price > 0) register(B_BUY + item, l, t, r, b)
         chamfer(l, t, r, b, 10f)
         fill.shader = null
         fill.color = if (pressed == B_BUY + item) 0xf01d4152.toInt() else 0xe60c1d2c.toInt(); c.drawPath(shape, fill)
-        stroke.strokeWidth = 1f; stroke.color = if (affordable) CYAN else 0x5086e3cc; c.drawPath(shape, stroke)
-        val accent = intArrayOf(CYAN, GOLD, 0xfff58baf.toInt(), CORAL)[item]
+        // A purchase lights the whole card in its own colour, then settles.
+        if (flash > 0f) { fill.color = tint(accent, flash * flash * .5f); c.drawPath(shape, fill) }
+        stroke.strokeWidth = 1f + flash * 1.5f
+        stroke.color = if (flash > 0f) accent else if (affordable) CYAN else 0x5086e3cc; c.drawPath(shape, stroke)
         fill.color = accent; c.drawRect(l + 10f, t, l + 34f, t + 2.2f, fill)
         left(c, upgradeNames[item], l + 10f, t + 20f, 14f, PAPER, label, .12f)
         if (item != UP_REPAIR) for (i in 0 until 4) {
+            val grow = if (i == g.level[item] - 1) flash * 2.5f else 0f
             fill.color = if (i < g.level[item]) accent else 0x40eaf6f0
-            c.drawRect(r - 12f - (3 - i) * 9f - 6f, t + 12f, r - 12f - (3 - i) * 9f, t + 19f, fill)
+            val px = r - 12f - (3 - i) * 9f
+            c.drawRect(px - 6f - grow, t + 12f - grow, px + grow, t + 19f + grow, fill)
         }
-        val textBottom = paragraph(c, upgradeNotes[item], l + 10f, t + 35f, r - l - 20f, if (tall) 9.5f else 9f, MUTED)
+        if (tall) paragraph(c, upgradeNotes[item], l + 10f, t + 35f, r - l - 20f, 9.5f, MUTED)
+        paragraph(c, stat(item), l + 10f, if (tall) b - 48f else t + 34f, r - l - 20f, 9f, accent)
         val caption = when {
             price == 0 && item == UP_REPAIR -> "HULL AT 100%"
             price == 0 -> "FULLY UPGRADED"
             affordable -> "BUY  ·  $price"
             else -> "NEED ${price - g.credits} MORE"
         }
-        val py = if (tall) b - 14f else max(textBottom + 4f, b - 12f)
-        chamfer(l + 10f, py - 14f, r - 10f, py + 5f, 5f)
+        val py = b - 13f
+        chamfer(l + 10f, py - 13f, r - 10f, py + 5f, 5f)
         fill.color = if (affordable) tint(accent, .92f) else 0x33eaf6f0; c.drawPath(shape, fill)
         centered(c, caption, (l + r) / 2f, py, 10.5f, if (affordable) NIGHT else MUTED, label, .14f)
     }
@@ -682,21 +814,21 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
 
     private fun howTo(c: Canvas) {
         val cx = (sl + sr) / 2f; val cy = (st + sb) / 2f
-        val w = min(330f, sr - sl); val l = cx - w / 2f; val t = max(st, cy - 150f)
-        panel(c, l, t, l + w, t + 300f)
+        val w = min(330f, sr - sl); val l = cx - w / 2f; val t = max(st, cy - 160f)
+        panel(c, l, t, l + w, t + 320f)
         left(c, "HOW TO FLY", l + 18f, t + 34f, 22f, PAPER, logo, .02f)
         val lines = arrayOf(
-            "TILT" to "Lower an edge of the phone and the Kestrel flies toward it. Your grip at take-off is neutral.",
+            "TILT" to "Lower an edge of the phone and the Kestrel flies toward it. Your grip at take-off is neutral; tap the tilt meter to reset it.",
             "CANNON" to "Fires on its own and tracks the nearest target ahead of the nose.",
             "ROCKETS" to "Tap anywhere to launch a homing rocket. Tubes reload over time.",
-            "SALVAGE" to "Collect gold to buy upgrades in the hangar after each wave.",
+            "SALVAGE" to "Collect gold to buy upgrades in the hangar. The run is saved there, so you can stop and continue later.",
             "DECK" to "Half-fold the phone on a table for a stick and trigger on the lower screen.")
         var y = t + 56f
         for ((head, note) in lines) {
             left(c, head, l + 18f, y, 9.5f, CYAN, label, .2f)
-            y = paragraph(c, note, l + 76f, y, w - 94f, 9.8f, PAPER) + 5f
+            y = paragraph(c, note, l + 76f, y, w - 94f, 9.4f, PAPER) + 4f
         }
-        button(c, B_CLOSE, l + 18f, t + 256f, l + w - 18f, t + 286f, "GOT IT", 0, 14f)
+        button(c, B_CLOSE, l + 18f, t + 278f, l + w - 18f, t + 308f, "GOT IT", 0, 14f)
     }
 
     private fun settings(c: Canvas) {
@@ -704,10 +836,10 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
         val w = min(320f, sr - sl); val l = cx - w / 2f; val t = max(st, cy - 158f)
         panel(c, l, t, l + w, t + 316f)
         left(c, "SETTINGS", l + 18f, t + 34f, 22f, PAPER, logo, .02f)
-        val names = arrayOf("CONTROLS", "TILT SENSITIVITY", "INVERT CLIMB", "SOUND", "HAPTICS", "REDUCED MOTION")
+        val names = arrayOf("CONTROLS", if (cover) "TILT  ·  COVER DISPLAY" else "TILT  ·  MAIN DISPLAY", "INVERT CLIMB", "SOUND", "HAPTICS", "REDUCED MOTION")
         val values = arrayOf(
             if (!tilt.available) "TOUCH ONLY" else if (useTilt) "TILT" else "TOUCH",
-            "${range + 1} / 5", onOff(invert), onOff(sound), onOff(haptic), onOff(reduced))
+            "${(if (cover) range else rangeMain) + 1} / 5", onOff(invert), onOff(sound), onOff(haptic), onOff(reduced))
         val buttons = intArrayOf(B_CONTROL, B_RANGE, B_INVERT, B_SOUND, B_HAPTIC, B_MOTION)
         for (i in 0 until 6) {
             val y = t + 48f + i * 36f
@@ -722,6 +854,10 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
     }
 
     private fun onOff(v: Boolean) = if (v) "ON" else "OFF"
+
+    private val places = arrayOf("EMBER COAST", "VIOLET RIDGE", "ION CITY",
+        "EMBER COAST  ·  MIDNIGHT", "VIOLET RIDGE  ·  DAWN", "ION CITY  ·  STORM")
+    private fun place(sector: Int, variant: Int) = places[sector % 3 + 3 * (variant % 2)]
 
     // Tabletop flight deck: the lower half of a half-folded display.
     private fun deck(c: Canvas) {
@@ -806,7 +942,10 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
     private fun activate(id: Int) {
         if (id !in B_BUY..B_BUY + 3) on(EV_UI, 0f)
         when (id) {
-            B_FLY, B_AGAIN -> startRun()
+            B_FLY -> if (saved != null && confirmNew <= 0f) confirmNew = 3f else { confirmNew = 0f; startRun() }
+            B_AGAIN -> startRun()
+            B_CONTINUE -> continueRun()
+            B_CENTRE -> { tilt.calibrate(); toast = "TILT NEUTRAL SET"; toastTime = 1.4f }
             in B_DIFF..B_DIFF + 2 -> { difficulty = id - B_DIFF; save() }
             B_SETTINGS -> overlay = OV_SETTINGS
             B_HOWTO -> overlay = OV_HOWTO
@@ -814,11 +953,12 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
             B_PAUSE -> pause()
             B_RESUME -> unpause()
             B_RECAL -> { tilt.calibrate(); toast = "TILT NEUTRAL SET"; toastTime = 1.6f; unpause() }
-            B_END, B_TITLE -> toTitle()
-            in B_BUY..B_BUY + 3 -> game.buy(id - B_BUY)
+            B_END -> toTitle(true)
+            B_TITLE -> toTitle(false)
+            in B_BUY..B_BUY + 3 -> if (game.buy(id - B_BUY)) { bought[id - B_BUY] = 1f; store() }
             B_LAUNCH -> { game.nextWave(); tilt.calibrate(); release(); last = 0L }
             B_CONTROL -> { if (tilt.available) useTilt = !useTilt; tilt.calibrate(); save() }
-            B_RANGE -> { range = (range + 1) % 5; applyRange(); save() }
+            B_RANGE -> { if (cover) range = (range + 1) % 5 else rangeMain = (rangeMain + 1) % 5; applyRange(); save() }
             B_INVERT -> { invert = !invert; save() }
             B_SOUND -> { sound = !sound; synth.enabled = sound; save() }
             B_HAPTIC -> { haptic = !haptic; haptics.enabled = haptic; save(); haptics.play(EV_UI) }
@@ -843,7 +983,7 @@ class GameView(private val host: MainActivity) : View(host), GameEvents {
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_ENTER -> {
                 keyRocket = down && game.phase == PH_FLIGHT && !game.paused
                 if (fresh && overlay == OV_NONE) when {
-                    game.phase == PH_TITLE -> activate(B_FLY)
+                    game.phase == PH_TITLE -> activate(if (saved != null) B_CONTINUE else B_FLY)
                     game.phase == PH_HANGAR -> activate(B_LAUNCH)
                     game.phase == PH_OVER && game.overTime > 1.3f -> activate(B_AGAIN)
                     game.paused -> activate(B_RESUME)
