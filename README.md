@@ -128,8 +128,8 @@ Requirements: JDK 17 and the Android SDK (platform 36, build-tools 36). Point
 ```
 
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. On Windows
-use `gradlew.bat`. The build uses the Android Gradle Plugin 8.11.1 and Kotlin
-2.2.0. The application has no library dependencies; JUnit is used for tests
+use `gradlew.bat`. The build uses the Android Gradle Plugin 9.5.3 with its
+built-in Kotlin. The application has no library dependencies; JUnit is used for tests
 only. Minimum Android version: 13 (API 33).
 
 Debug builds are signed with the local debug key. No release signing
