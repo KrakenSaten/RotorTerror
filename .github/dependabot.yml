@@ -1,12 +1,16 @@
 version: 2
 updates:
+  # Gradle, the Android Gradle Plugin and Kotlin depend on each other's
+  # versions, so they are updated together in one pull request.
   - package-ecosystem: "gradle"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
-  - package-ecosystem: "gradle"
-    directory: "/app"
+    groups:
+      gradle:
+        patterns: ["*"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 10
